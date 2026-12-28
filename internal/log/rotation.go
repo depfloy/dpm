@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 // RotatingWriter implements io.WriteCloser with size-based log rotation.
@@ -41,7 +42,10 @@ func (rw *RotatingWriter) openFile() error {
 	dir := filepath.Dir(rw.path)
 	os.MkdirAll(dir, 0755)
 
-	f, err := os.OpenFile(rw.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+	// O_NOFOLLOW: the log directory belongs to the application's user while
+	// this write happens as root. Without it, a symlink left at the log path
+	// makes the daemon append to whatever file it points at.
+	f, err := os.OpenFile(rw.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY|syscall.O_NOFOLLOW, 0644)
 	if err != nil {
 		return err
 	}
@@ -137,7 +141,7 @@ func compressTo(srcPath, dstPath string) error {
 	}
 	defer src.Close()
 
-	dst, err := os.Create(dstPath)
+	dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY|syscall.O_NOFOLLOW, 0644)
 	if err != nil {
 		return err
 	}

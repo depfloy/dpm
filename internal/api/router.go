@@ -97,8 +97,8 @@ func NewRouter(
 	mux.HandleFunc("/api/v1/system/reload", r.handleReload)
 	mux.HandleFunc("/api/v1/system/doctor", r.handleDoctor)
 
-	// Wrap all handlers with panic recovery
-	return panicRecovery(mux, logger)
+	// Every request must come from an identified caller; see peer.go.
+	return panicRecovery(requireCaller(mux), logger)
 }
 
 // panicRecovery wraps an http.Handler to recover from panics instead of crashing the daemon.
@@ -151,6 +151,11 @@ func (r *Router) handleProcess(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	if !validProcessName(name) {
+		r.errorResponse(w, http.StatusBadRequest, "invalid process name")
+		return
+	}
+
 	switch {
 	case action == "" && req.Method == http.MethodGet:
 		r.getProcess(w, name)
@@ -185,6 +190,17 @@ func (r *Router) createProcess(w http.ResponseWriter, req *http.Request) {
 
 	if cfg.Name == "" || cfg.Command == "" {
 		r.errorResponse(w, http.StatusBadRequest, "name and command are required")
+		return
+	}
+
+	if !validProcessName(cfg.Name) {
+		r.errorResponse(w, http.StatusBadRequest, "invalid process name")
+		return
+	}
+
+	caller, _ := callerFrom(req.Context())
+	if err := authorizeProcessUser(caller, &cfg); err != nil {
+		r.errorResponse(w, http.StatusForbidden, err.Error())
 		return
 	}
 
@@ -306,6 +322,17 @@ func (r *Router) deployProcess(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	if !validProcessName(cfg.Name) {
+		r.errorResponse(w, http.StatusBadRequest, "invalid process name")
+		return
+	}
+
+	caller, _ := callerFrom(req.Context())
+	if err := authorizeProcessUser(caller, &cfg); err != nil {
+		r.errorResponse(w, http.StatusForbidden, err.Error())
+		return
+	}
+
 	// Require explicit ports array from Depfloy - no auto-allocation
 	if len(cfg.Ports) == 0 {
 		r.errorResponse(w, http.StatusBadRequest, "ports array is required")
@@ -392,6 +419,11 @@ func (r *Router) handleLogs(w http.ResponseWriter, req *http.Request) {
 	name := strings.TrimPrefix(req.URL.Path, "/api/v1/logs/")
 	if name == "" {
 		r.errorResponse(w, http.StatusBadRequest, "process name required")
+		return
+	}
+
+	if !validProcessName(name) {
+		r.errorResponse(w, http.StatusBadRequest, "invalid process name")
 		return
 	}
 

@@ -8,6 +8,9 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"os/user"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -354,18 +357,23 @@ func (d *Daemon) startAPI() error {
 	os.Remove(d.config.Daemon.Socket)
 
 	// Ensure socket directory exists
-	socketDir := d.config.Daemon.Socket[:len(d.config.Daemon.Socket)-len("/dpm.sock")]
+	socketDir := filepath.Dir(d.config.Daemon.Socket)
 	if err := os.MkdirAll(socketDir, 0755); err != nil {
 		return fmt.Errorf("create socket dir: %w", err)
 	}
 
+	// The socket is created under the daemon's umask, which never grants write
+	// to others, and connecting needs write. restrictSocket then sets the mode
+	// explicitly, so nothing depends on the umask being what we expect.
 	listener, err := net.Listen("unix", d.config.Daemon.Socket)
 	if err != nil {
 		return fmt.Errorf("listen unix socket: %w", err)
 	}
 
-	// Set socket permissions so configured user can access
-	os.Chmod(d.config.Daemon.Socket, 0666)
+	if err := d.restrictSocket(); err != nil {
+		listener.Close()
+		return err
+	}
 
 	handler := api.NewRouter(
 		d.processManager,
@@ -379,7 +387,7 @@ func (d *Daemon) startAPI() error {
 	)
 
 	d.listener = listener
-	d.apiServer = &http.Server{Handler: handler}
+	d.apiServer = &http.Server{Handler: handler, ConnContext: api.ConnContext}
 
 	go func() {
 		if err := d.apiServer.Serve(listener); err != nil && err != http.ErrServerClosed {
@@ -464,4 +472,51 @@ func containsPort(ports []int, p int) bool {
 		}
 	}
 	return false
+}
+
+// restrictSocket leaves the API socket reachable by root and by the group of
+// the configured user, and by nobody else.
+//
+// The socket used to be mode 0666. Everything the daemon does it does as root,
+// so that was root for every local process: a web application running as
+// www-data could post a process config and have it run with uid 0. The
+// configured user is the account Depfloy connects as, and its group is the only
+// one that needs the socket.
+//
+// When that user does not exist the socket stays root-only. Falling back to a
+// wider mode would quietly restore the hole on exactly the servers where
+// something is already misconfigured.
+func (d *Daemon) restrictSocket() error {
+	socket := d.config.Daemon.Socket
+
+	if err := os.Chmod(socket, 0o600); err != nil {
+		return fmt.Errorf("chmod socket: %w", err)
+	}
+
+	if strings.TrimSpace(d.config.User) == "" {
+		return nil
+	}
+
+	account, err := user.Lookup(d.config.User)
+	if err != nil {
+		d.logger.Warn("socket user not found, socket stays root-only", "user", d.config.User, "error", err)
+		return nil
+	}
+
+	gid, err := strconv.Atoi(account.Gid)
+	if err != nil {
+		return fmt.Errorf("parse gid of %s: %w", d.config.User, err)
+	}
+
+	if err := os.Chown(socket, -1, gid); err != nil {
+		// Not root: the socket already belongs to whoever runs the daemon.
+		d.logger.Warn("could not set socket group, socket stays owner-only", "error", err)
+		return nil
+	}
+
+	if err := os.Chmod(socket, 0o660); err != nil {
+		return fmt.Errorf("chmod socket: %w", err)
+	}
+
+	return nil
 }
