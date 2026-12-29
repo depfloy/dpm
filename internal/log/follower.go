@@ -325,7 +325,7 @@ func isInstanceLog(name, suffix string) bool {
 }
 
 func openFollowedFile(path string) (*followedFile, error) {
-	file, err := os.Open(path)
+	file, err := OpenNoFollow(path)
 	if err != nil {
 		return nil, fmt.Errorf("open log file %s: %w", path, err)
 	}

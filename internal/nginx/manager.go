@@ -73,6 +73,14 @@ func NewManager(configDir, reloadCommand string, pm *process.Manager) *Manager {
 
 // Apply generates nginx config, writes it, validates, and reloads.
 func (m *Manager) Apply(req *ApplyRequest) *ApplyResult {
+	if err := validateApplyRequest(req); err != nil {
+		return &ApplyResult{Status: "error", Error: err.Error()}
+	}
+
+	return m.apply(req)
+}
+
+func (m *Manager) apply(req *ApplyRequest) *ApplyResult {
 	result := &ApplyResult{}
 
 	// 1. Get worker info for upstream
@@ -145,6 +153,10 @@ func (m *Manager) Apply(req *ApplyRequest) *ApplyResult {
 // MarkWorkerDown removes an unhealthy worker's port from the upstream block and reloads nginx.
 // It reads the current config, removes the server line for the given port, and writes back.
 func (m *Manager) MarkWorkerDown(domain string, port int) error {
+	if !validDomain(domain) {
+		return fmt.Errorf("invalid domain: %q", domain)
+	}
+
 	configPath := filepath.Join(m.configDir, "sites-available", domain)
 	data, err := os.ReadFile(configPath)
 	if err != nil {
@@ -188,6 +200,10 @@ func (m *Manager) MarkWorkerDown(domain string, port int) error {
 
 // MarkWorkerUp re-adds a recovered worker to the upstream block and reloads nginx.
 func (m *Manager) MarkWorkerUp(domain string, port int) error {
+	if !validDomain(domain) {
+		return fmt.Errorf("invalid domain: %q", domain)
+	}
+
 	configPath := filepath.Join(m.configDir, "sites-available", domain)
 	data, err := os.ReadFile(configPath)
 	if err != nil {
@@ -227,6 +243,12 @@ func (m *Manager) MarkWorkerUp(domain string, port int) error {
 func (m *Manager) Remove(domain string) *ApplyResult {
 	result := &ApplyResult{}
 
+	if !validDomain(domain) {
+		result.Status = "error"
+		result.Error = fmt.Sprintf("invalid domain: %q", domain)
+		return result
+	}
+
 	configPath := filepath.Join(m.configDir, "sites-available", domain)
 	symlinkPath := filepath.Join(m.configDir, "sites-enabled", domain)
 
@@ -247,6 +269,10 @@ func (m *Manager) Remove(domain string) *ApplyResult {
 
 // Show returns the current nginx config for a domain.
 func (m *Manager) Show(domain string) (string, error) {
+	if !validDomain(domain) {
+		return "", fmt.Errorf("invalid domain: %q", domain)
+	}
+
 	configPath := filepath.Join(m.configDir, "sites-available", domain)
 	data, err := os.ReadFile(configPath)
 	if err != nil {

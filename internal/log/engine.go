@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -48,7 +47,7 @@ func NewEngine(baseDir string) *Engine {
 func (e *Engine) GetLogs(appName string, filter Filter) ([]Entry, error) {
 	logPath := filepath.Join(e.baseDir, "apps", appName, "current.log")
 
-	file, err := os.Open(logPath)
+	file, err := OpenNoFollow(logPath)
 	if err != nil {
 		return nil, fmt.Errorf("open log file: %w", err)
 	}

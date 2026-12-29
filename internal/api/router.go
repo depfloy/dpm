@@ -97,8 +97,8 @@ func NewRouter(
 	mux.HandleFunc("/api/v1/system/reload", r.handleReload)
 	mux.HandleFunc("/api/v1/system/doctor", r.handleDoctor)
 
-	// Wrap all handlers with panic recovery
-	return panicRecovery(mux, logger)
+	// Every request must come from an identified caller; see peer.go.
+	return panicRecovery(requireCaller(mux), logger)
 }
 
 // panicRecovery wraps an http.Handler to recover from panics instead of crashing the daemon.
@@ -151,6 +151,11 @@ func (r *Router) handleProcess(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	if !validProcessName(name) {
+		r.errorResponse(w, http.StatusBadRequest, "invalid process name")
+		return
+	}
+
 	switch {
 	case action == "" && req.Method == http.MethodGet:
 		r.getProcess(w, name)
@@ -185,6 +190,17 @@ func (r *Router) createProcess(w http.ResponseWriter, req *http.Request) {
 
 	if cfg.Name == "" || cfg.Command == "" {
 		r.errorResponse(w, http.StatusBadRequest, "name and command are required")
+		return
+	}
+
+	if !validProcessName(cfg.Name) {
+		r.errorResponse(w, http.StatusBadRequest, "invalid process name")
+		return
+	}
+
+	caller, _ := callerFrom(req.Context())
+	if err := authorizeProcessUser(caller, &cfg); err != nil {
+		r.errorResponse(w, http.StatusForbidden, err.Error())
 		return
 	}
 
@@ -306,6 +322,17 @@ func (r *Router) deployProcess(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	if !validProcessName(cfg.Name) {
+		r.errorResponse(w, http.StatusBadRequest, "invalid process name")
+		return
+	}
+
+	caller, _ := callerFrom(req.Context())
+	if err := authorizeProcessUser(caller, &cfg); err != nil {
+		r.errorResponse(w, http.StatusForbidden, err.Error())
+		return
+	}
+
 	// Require explicit ports array from Depfloy - no auto-allocation
 	if len(cfg.Ports) == 0 {
 		r.errorResponse(w, http.StatusBadRequest, "ports array is required")
@@ -395,6 +422,11 @@ func (r *Router) handleLogs(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	if !validProcessName(name) {
+		r.errorResponse(w, http.StatusBadRequest, "invalid process name")
+		return
+	}
+
 	lines := 100
 	if v := req.URL.Query().Get("lines"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
@@ -408,6 +440,13 @@ func (r *Router) handleLogs(w http.ResponseWriter, req *http.Request) {
 
 	// Read log files
 	logDir := filepath.Join(r.config.Logging.Dir, "apps", name)
+	// A process that has never started has no directory yet: that reads as
+	// empty, and a follow waits for it. Only a directory that exists and is
+	// not a real one is refused.
+	if err := dpmlog.CheckRealDir(logDir); err != nil && !os.IsNotExist(err) {
+		r.errorResponse(w, http.StatusNotFound, "no logs for this process")
+		return
+	}
 	if follow {
 		w.Header().Set("Content-Type", "text/plain")
 		flusher, _ := w.(http.Flusher)
@@ -511,7 +550,7 @@ func (r *Router) handleLogs(w http.ResponseWriter, req *http.Request) {
 }
 
 func readLastLines(path string, n int) []string {
-	f, err := os.Open(path)
+	f, err := dpmlog.OpenNoFollow(path)
 	if err != nil {
 		return nil
 	}
@@ -584,6 +623,10 @@ func (r *Router) handleNginxApply(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	if !r.requireRoot(w, req) {
+		return
+	}
+
 	var applyReq nginx.ApplyRequest
 	if err := json.NewDecoder(req.Body).Decode(&applyReq); err != nil {
 		r.errorResponse(w, http.StatusBadRequest, fmt.Sprintf("invalid request: %v", err))
@@ -603,6 +646,10 @@ func (r *Router) handleNginxApply(w http.ResponseWriter, req *http.Request) {
 func (r *Router) handleNginxRemove(w http.ResponseWriter, req *http.Request) {
 	if req.Method != http.MethodDelete && req.Method != http.MethodPost {
 		r.methodNotAllowed(w)
+		return
+	}
+
+	if !r.requireRoot(w, req) {
 		return
 	}
 
@@ -772,6 +819,11 @@ func (r *Router) handleReload(w http.ResponseWriter, req *http.Request) {
 func (r *Router) handleDoctor(w http.ResponseWriter, req *http.Request) {
 	fix := req.Method == http.MethodPost || req.URL.Query().Get("fix") == "true"
 
+	// Fixing kills processes the daemon does not manage; only root may ask.
+	if fix && !r.requireRoot(w, req) {
+		return
+	}
+
 	r.logger.Info("doctor check requested", "fix", fix)
 
 	report := r.pm.Doctor(fix)
@@ -809,4 +861,20 @@ func (r *Router) errorResponse(w http.ResponseWriter, code int, message string) 
 
 func (r *Router) methodNotAllowed(w http.ResponseWriter) {
 	r.errorResponse(w, http.StatusMethodNotAllowed, "method not allowed")
+}
+
+// requireRoot answers 403 unless the caller is root, and reports whether the
+// handler may go on.
+//
+// Writing an nginx config is writing a file as root and loading it into a
+// root-started server; custom snippets make that arbitrary configuration by
+// design. Depfloy does this over its own root connection, so nobody else
+// needs it.
+func (r *Router) requireRoot(w http.ResponseWriter, req *http.Request) bool {
+	if caller, ok := callerFrom(req.Context()); ok && caller.IsRoot() {
+		return true
+	}
+
+	r.errorResponse(w, http.StatusForbidden, "this operation is only available to root")
+	return false
 }

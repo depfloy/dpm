@@ -14,6 +14,28 @@ curl --unix-socket /var/run/dpm/dpm.sock http://dpm/api/v1/processes
 
 The CLI connects to the socket specified by the `DPM_SOCKET` environment variable, falling back to `/var/run/dpm/dpm.sock`.
 
+## Access Control
+
+The socket is mode `0660`, owned by `root` and the primary group of the `user` set in `/etc/dpm/config.yaml` (`depfloy` by default). Only root and members of that group can connect. If that user does not exist the socket is root-only.
+
+The daemon identifies every caller from the socket's peer credentials (`SO_PEERCRED`). A request whose caller cannot be identified is refused with `403`.
+
+Who a process may run as depends on the caller:
+
+| Caller | `user` in the process config | Result |
+|--------|------------------------------|--------|
+| root | empty | runs as root |
+| root | any existing user | runs as that user |
+| anyone else | empty | runs as the caller; the caller's name is stored in the config |
+| anyone else | the caller's own name | runs as the caller |
+| anyone else | any other user, `root` included | `403` |
+
+Three things are available to root only: `health_check.type: "exec"` (the daemon runs the check command itself), `nginx/apply` and `nginx/remove`, and `system/doctor` with `fix`. Everyone on the socket can read nginx configs through `nginx/show`, run `doctor` without `fix`, and stop, restart, deploy or delete any managed process: the socket group is one trust level, not one per process.
+
+Log files and the per-process log directory are never followed through a symlink.
+
+Process names must match `^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$` and must not contain `..`. Nginx endpoints accept only host names (optionally with a leading `*.`) or `_` as a domain; paths in an apply request must be absolute and free of whitespace and nginx syntax characters.
+
 ## Response Format
 
 All endpoints return a consistent JSON envelope:
