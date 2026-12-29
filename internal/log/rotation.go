@@ -40,7 +40,9 @@ func NewRotatingWriter(path string, maxBytes int64, maxBackups int, compress boo
 
 func (rw *RotatingWriter) openFile() error {
 	dir := filepath.Dir(rw.path)
-	os.MkdirAll(dir, 0755)
+	if err := EnsureRealDir(dir); err != nil {
+		return err
+	}
 
 	// O_NOFOLLOW: the log directory belongs to the application's user while
 	// this write happens as root. Without it, a symlink left at the log path
@@ -135,7 +137,7 @@ func (rw *RotatingWriter) backupName(n int) string {
 // partial output) if any step fails, so the caller can decide whether it is safe
 // to delete the source. It never deletes the source itself.
 func compressTo(srcPath, dstPath string) error {
-	src, err := os.Open(srcPath)
+	src, err := OpenNoFollow(srcPath)
 	if err != nil {
 		return err
 	}

@@ -148,11 +148,21 @@ var lookupUsername = func(uid uint32) (string, error) {
 // all. The name is written back into the config so that a restart by the daemon
 // itself, long after the caller has gone, drops to the same user.
 func authorizeProcessUser(caller Caller, cfg *config.ProcessConfig) error {
+	// The spawn looks the name up exactly as stored, so store what was checked.
+	cfg.User = strings.TrimSpace(cfg.User)
+
 	if caller.IsRoot() {
 		return nil
 	}
 
-	requested := strings.TrimSpace(cfg.User)
+	// An exec health check is a second command, and the daemon runs it itself,
+	// as root, whatever user the process drops to. Until checks run under the
+	// process's own credentials, only root may configure one.
+	if cfg.HealthCheck != nil && strings.EqualFold(strings.TrimSpace(cfg.HealthCheck.Type), "exec") {
+		return errors.New("exec health checks run as root and are only available to root; use an http or tcp check")
+	}
+
+	requested := cfg.User
 
 	if requested == "" {
 		name, err := lookupUsername(caller.UID)

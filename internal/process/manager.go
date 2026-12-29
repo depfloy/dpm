@@ -1349,7 +1349,7 @@ func (m *Manager) notifyStatusChange(name, status string) {
 // openLogFiles creates rotating log writers for a process instance.
 func (m *Manager) openLogFiles(name string, instance int) (io.WriteCloser, io.WriteCloser, error) {
 	dir := fmt.Sprintf("%s/apps/%s", m.logDir, name)
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if err := dpmlog.EnsureRealDir(dir); err != nil {
 		return nil, nil, err
 	}
 
