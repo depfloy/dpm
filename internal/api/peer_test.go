@@ -144,3 +144,52 @@ func TestValidProcessName(t *testing.T) {
 		}
 	}
 }
+
+func TestNonRootCallerCannotConfigureExecHealthCheck(t *testing.T) {
+	stubUsers(t, map[string]uint32{"root": 0, "depfloy": 1000})
+
+	exec := &config.ProcessConfig{User: "depfloy", HealthCheck: &config.HealthCheckConfig{Type: "exec", Command: "id"}}
+	if err := authorizeProcessUser(Caller{UID: 1000}, exec); err == nil {
+		t.Fatal("non-root caller configured an exec health check, which runs as root")
+	}
+
+	httpCheck := &config.ProcessConfig{User: "depfloy", HealthCheck: &config.HealthCheckConfig{Type: "http"}}
+	if err := authorizeProcessUser(Caller{UID: 1000}, httpCheck); err != nil {
+		t.Fatalf("http health check refused: %v", err)
+	}
+
+	if err := authorizeProcessUser(Caller{UID: 0}, exec); err != nil {
+		t.Fatalf("root refused: %v", err)
+	}
+}
+
+func TestUserIsStoredTrimmed(t *testing.T) {
+	stubUsers(t, map[string]uint32{"depfloy": 1000})
+
+	cfg := &config.ProcessConfig{User: " depfloy "}
+	if err := authorizeProcessUser(Caller{UID: 1000}, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	if cfg.User != "depfloy" {
+		t.Fatalf("user = %q, want it trimmed", cfg.User)
+	}
+}
+
+func TestRequireRoot(t *testing.T) {
+	r := &Router{}
+
+	for uid, want := range map[uint32]bool{0: true, 1000: false} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/nginx/apply", nil)
+		req = req.WithContext(WithCaller(req.Context(), Caller{UID: uid}))
+		rec := httptest.NewRecorder()
+
+		if got := r.requireRoot(rec, req); got != want {
+			t.Errorf("uid %d: requireRoot = %v, want %v", uid, got, want)
+		}
+
+		if !want && rec.Code != http.StatusForbidden {
+			t.Errorf("uid %d: code = %d, want 403", uid, rec.Code)
+		}
+	}
+}
