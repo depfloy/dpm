@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -439,7 +440,10 @@ func (r *Router) handleLogs(w http.ResponseWriter, req *http.Request) {
 
 	// Read log files
 	logDir := filepath.Join(r.config.Logging.Dir, "apps", name)
-	if err := dpmlog.CheckRealDir(logDir); err != nil {
+	// A process that has never started has no directory yet: that reads as
+	// empty, and a follow waits for it. Only a directory that exists and is
+	// not a real one is refused.
+	if err := dpmlog.CheckRealDir(logDir); err != nil && !os.IsNotExist(err) {
 		r.errorResponse(w, http.StatusNotFound, "no logs for this process")
 		return
 	}

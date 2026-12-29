@@ -30,6 +30,10 @@ Who a process may run as depends on the caller:
 | anyone else | the caller's own name | runs as the caller |
 | anyone else | any other user, `root` included | `403` |
 
+Three things are available to root only: `health_check.type: "exec"` (the daemon runs the check command itself), `nginx/apply` and `nginx/remove`, and `system/doctor` with `fix`. Everyone on the socket can read nginx configs through `nginx/show`, run `doctor` without `fix`, and stop, restart, deploy or delete any managed process: the socket group is one trust level, not one per process.
+
+Log files and the per-process log directory are never followed through a symlink.
+
 Process names must match `^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$` and must not contain `..`. Nginx endpoints accept only host names (optionally with a leading `*.`) or `_` as a domain; paths in an apply request must be absolute and free of whitespace and nginx syntax characters.
 
 ## Response Format
